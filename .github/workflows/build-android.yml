@@ -1,7 +1,8 @@
 name: Nova Chat – Android APK
 
 # Uruchamiasz ręcznie: Actions -> "Nova Chat – Android APK" -> Run workflow.
-# Pierwsze budowanie rdzenia trwa kilka godzin (darmowy runner GitHub), aplikacja ~15 min.
+# Rdzeń dla 64 i 32 bitów buduje się równolegle (~35-60 min), potem aplikacja (~10 min).
+# Wynik: dwa pliki APK – arm64 (nowsze telefony) i armv7a (32-bit: starsze telefony, dekodery, boxy TV).
 
 on:
   workflow_dispatch:
@@ -15,13 +16,20 @@ concurrency:
 
 env:
   JAVA_VER: 17
-  CORE_PKG: android-core-arm64-v8a.tar.gz
 
 jobs:
   core:
-    name: Rdzeń (libsimplex) arm64
+    name: Rdzeń (libsimplex) ${{ matrix.abi }}
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            abi: arm64-v8a
+          - arch: armv7a
+            abi: armeabi-v7a
     steps:
       - name: Pobierz konfigurację Nova Chat
         uses: actions/checkout@v4
@@ -49,13 +57,13 @@ jobs:
 
       - name: Zbuduj rdzeń
         working-directory: sx
-        run: scripts/ci/android/build-core.sh ~/core/${{ env.CORE_PKG }}
+        run: scripts/ci/android/build-core.sh ~/core/android-core-${{ matrix.abi }}.tar.gz ${{ matrix.arch }}
 
       - name: Zapisz rdzeń
         uses: actions/upload-artifact@v4
         with:
-          name: nova-core-arm64
-          path: ~/core/${{ env.CORE_PKG }}
+          name: nova-core-${{ matrix.abi }}
+          path: ~/core/android-core-${{ matrix.abi }}.tar.gz
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
@@ -89,15 +97,18 @@ jobs:
           NOVA_ICE_SERVERS: ${{ secrets.NOVA_ICE_SERVERS }}
         run: python3 nova/apply.py sx
 
-      - name: Pobierz rdzeń
+      - name: Pobierz rdzenie
         uses: actions/download-artifact@v4
         with:
-          name: nova-core-arm64
+          pattern: nova-core-*
+          merge-multiple: true
           path: ~/core
 
-      - name: Wstaw rdzeń do aplikacji
+      - name: Wstaw rdzenie do aplikacji
         working-directory: sx
-        run: scripts/ci/android/install-core.sh ~/core/${{ env.CORE_PKG }} arm64-v8a
+        run: |
+          scripts/ci/android/install-core.sh ~/core/android-core-arm64-v8a.tar.gz arm64-v8a
+          scripts/ci/android/install-core.sh ~/core/android-core-armeabi-v7a.tar.gz armeabi-v7a
 
       - name: Java
         uses: actions/setup-java@v4
@@ -122,7 +133,6 @@ jobs:
           printf 'compression.level=0\ndebuggable=false\n' > local.properties
           ./gradlew --no-daemon --console=plain \
             -Psimplex.assets.dir=../../assets \
-            -Pandroid.injected.build.abi=arm64-v8a \
             -Pandroid.injected.testOnly=false \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/nova.jks" \
             -Pandroid.injected.signing.store.password="$KS_PASS" \
@@ -130,21 +140,28 @@ jobs:
             -Pandroid.injected.signing.key.password="$KEY_PASS" \
             :android:assembleFossRelease
           ver=$(grep '^android.version_name=' gradle.properties | cut -d= -f2)
-          find android/build -name '*.apk' -print
-          apk=$(find android/build -name '*release*.apk' | head -n 1)
-          [ -n "$apk" ] || { echo "::error::Nie znaleziono APK"; exit 1; }
+          echo "Znalezione APK:"; find android/build -name '*.apk' -print
           mkdir -p "$RUNNER_TEMP/out"
-          cp "$apk" "$RUNNER_TEMP/out/NovaChat-$ver.apk"
+          for pair in "arm64-v8a:arm64" "armeabi-v7a:armv7a-32bit"; do
+            abi=${pair%%:*}; tag=${pair##*:}
+            apk=$(find android/build/outputs -name "*${abi}*release*.apk" | head -n 1)
+            [ -n "$apk" ] || apk=$(find android/build -name "*${abi}*release*.apk" | head -n 1)
+            [ -n "$apk" ] || { echo "::error::Nie znaleziono APK dla $abi"; exit 1; }
+            cp "$apk" "$RUNNER_TEMP/out/NovaChat-$ver-$tag.apk"
+          done
           ls -la "$RUNNER_TEMP/out"
 
-      - name: Sprawdź podpis i nazwę pakietu
+      - name: Sprawdź podpis, nazwę pakietu i testOnly
         run: |
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$bt/apksigner" verify --print-certs "$RUNNER_TEMP"/out/*.apk
-          "$bt/aapt2" dump badging "$RUNNER_TEMP"/out/*.apk | grep -E "^package:|application-label:" | head -n 3
-          if "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$RUNNER_TEMP"/out/*.apk | grep -q 'testOnly.*=0xffffffff'; then
-            echo "::error::APK jest oznaczony jako testOnly – nie zainstaluje się z pliku"; exit 1
-          fi
+          for apk in "$RUNNER_TEMP"/out/*.apk; do
+            echo "== $(basename "$apk")"
+            "$bt/apksigner" verify --print-certs "$apk" | head -n 3
+            "$bt/aapt2" dump badging "$apk" | grep -E "^package:|application-label:|native-code:" | head -n 4
+            if "$bt/aapt2" dump xmltree --file AndroidManifest.xml "$apk" | grep -q 'testOnly.*=0xffffffff'; then
+              echo "::error::$(basename "$apk") jest oznaczony jako testOnly – nie zainstaluje się z pliku"; exit 1
+            fi
+          done
 
       - name: Zapisz APK
         uses: actions/upload-artifact@v4
