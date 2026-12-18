@@ -1,0 +1,151 @@
+name: Nova Chat – Android APK
+
+# Uruchamiasz ręcznie: Actions -> "Nova Chat – Android APK" -> Run workflow.
+# Pierwsze budowanie rdzenia trwa kilka godzin (darmowy runner GitHub), aplikacja ~15 min.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nova-android
+  cancel-in-progress: true
+
+env:
+  JAVA_VER: 17
+  CORE_PKG: android-core-arm64-v8a.tar.gz
+
+jobs:
+  core:
+    name: Rdzeń (libsimplex) arm64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Pobierz konfigurację Nova Chat
+        uses: actions/checkout@v4
+
+      - name: Wczytaj nova/config.env
+        run: |
+          set -a; . ./nova/config.env; set +a
+          for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+
+      - name: Pobierz kod SimpleX ${{ env.SIMPLEX_REF }}
+        uses: actions/checkout@v4
+        with:
+          repository: simplex-chat/simplex-chat
+          ref: ${{ env.SIMPLEX_REF }}
+          path: sx
+          fetch-depth: 0
+          filter: tree:0
+
+      - name: Zamień SimpleX na Nova Chat
+        env:
+          NOVA_SMP_SERVERS: ${{ secrets.NOVA_SMP_SERVERS }}
+          NOVA_XFTP_SERVERS: ${{ secrets.NOVA_XFTP_SERVERS }}
+          NOVA_ICE_SERVERS: ${{ secrets.NOVA_ICE_SERVERS }}
+        run: python3 nova/apply.py sx
+
+      - name: Zbuduj rdzeń
+        working-directory: sx
+        run: scripts/ci/android/build-core.sh ~/core/${{ env.CORE_PKG }}
+
+      - name: Zapisz rdzeń
+        uses: actions/upload-artifact@v4
+        with:
+          name: nova-core-arm64
+          path: ~/core/${{ env.CORE_PKG }}
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+
+  app:
+    name: Aplikacja Android (APK)
+    needs: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Pobierz konfigurację Nova Chat
+        uses: actions/checkout@v4
+
+      - name: Wczytaj nova/config.env
+        run: |
+          set -a; . ./nova/config.env; set +a
+          for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+
+      - name: Pobierz kod SimpleX ${{ env.SIMPLEX_REF }}
+        uses: actions/checkout@v4
+        with:
+          repository: simplex-chat/simplex-chat
+          ref: ${{ env.SIMPLEX_REF }}
+          path: sx
+          submodules: recursive
+
+      - name: Zamień SimpleX na Nova Chat
+        env:
+          NOVA_SMP_SERVERS: ${{ secrets.NOVA_SMP_SERVERS }}
+          NOVA_XFTP_SERVERS: ${{ secrets.NOVA_XFTP_SERVERS }}
+          NOVA_ICE_SERVERS: ${{ secrets.NOVA_ICE_SERVERS }}
+        run: python3 nova/apply.py sx
+
+      - name: Pobierz rdzeń
+        uses: actions/download-artifact@v4
+        with:
+          name: nova-core-arm64
+          path: ~/core
+
+      - name: Wstaw rdzeń do aplikacji
+        working-directory: sx
+        run: scripts/ci/android/install-core.sh ~/core/${{ env.CORE_PKG }} arm64-v8a
+
+      - name: Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: corretto
+          java-version: ${{ env.JAVA_VER }}
+
+      - name: Klucz podpisu
+        env:
+          KEYSTORE_B64: ${{ secrets.NOVA_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::Brak sekretu NOVA_KEYSTORE_BASE64"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nova.jks"
+
+      - name: Zbuduj APK
+        working-directory: sx/apps/multiplatform
+        env:
+          KS_PASS: ${{ secrets.NOVA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.NOVA_KEY_PASSWORD }}
+        run: |
+          printf 'compression.level=0\ndebuggable=false\n' > local.properties
+          ./gradlew --no-daemon --console=plain \
+            -Psimplex.assets.dir=../../assets \
+            -Pandroid.injected.build.abi=arm64-v8a \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/nova.jks" \
+            -Pandroid.injected.signing.store.password="$KS_PASS" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS" \
+            :android:assembleFossRelease
+          ver=$(grep '^android.version_name=' gradle.properties | cut -d= -f2)
+          apk=$(find android/build/outputs/apk/foss/release -name '*.apk' | head -n 1)
+          [ -n "$apk" ] || { echo "::error::Nie znaleziono APK"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$apk" "$RUNNER_TEMP/out/NovaChat-$ver.apk"
+          ls -la "$RUNNER_TEMP/out"
+
+      - name: Sprawdź podpis i nazwę pakietu
+        run: |
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$bt/apksigner" verify --print-certs "$RUNNER_TEMP"/out/*.apk
+          "$bt/aapt2" dump badging "$RUNNER_TEMP"/out/*.apk | grep -E "^package:|application-label:" | head -n 3
+
+      - name: Zapisz APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NovaChat-APK
+          path: ${{ runner.temp }}/out/*.apk
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
