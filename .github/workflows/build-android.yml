@@ -129,7 +129,8 @@ jobs:
             -Pandroid.injected.signing.key.password="$KEY_PASS" \
             :android:assembleFossRelease
           ver=$(grep '^android.version_name=' gradle.properties | cut -d= -f2)
-          apk=$(find android/build/outputs/apk/foss/release -name '*.apk' | head -n 1)
+          find android/build -name '*.apk' -print
+          apk=$(find android/build -name '*release*.apk' | head -n 1)
           [ -n "$apk" ] || { echo "::error::Nie znaleziono APK"; exit 1; }
           mkdir -p "$RUNNER_TEMP/out"
           cp "$apk" "$RUNNER_TEMP/out/NovaChat-$ver.apk"
