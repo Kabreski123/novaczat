@@ -6,9 +6,15 @@ name: Nova Chat – Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      core_run_id:
+        description: "Opcjonalnie: numer (ID) wcześniejszego uruchomienia z gotowymi rdzeniami – pomija ich budowanie (~1h). Zostaw puste, żeby zbudować od nowa."
+        required: false
+        default: ""
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: nova-android
@@ -20,6 +26,7 @@ env:
 jobs:
   core:
     name: Rdzeń (libsimplex) ${{ matrix.abi }}
+    if: inputs.core_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -71,6 +78,7 @@ jobs:
   app:
     name: Aplikacja Android (APK)
     needs: core
+    if: always() && (needs.core.result == 'success' || needs.core.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -103,12 +111,22 @@ jobs:
           pattern: nova-core-*
           merge-multiple: true
           path: ~/core
+          run-id: ${{ inputs.core_run_id || github.run_id }}
+          github-token: ${{ github.token }}
 
       - name: Wstaw rdzenie do aplikacji
         working-directory: sx
         run: |
-          scripts/ci/android/install-core.sh ~/core/android-core-arm64-v8a.tar.gz arm64-v8a
-          scripts/ci/android/install-core.sh ~/core/android-core-armeabi-v7a.tar.gz armeabi-v7a
+          # install-core.sh z SimpleX zawsze rozpakowuje do arm64-v8a, więc każdą architekturę wstawiamy sami
+          for abi in arm64-v8a armeabi-v7a; do
+            dir=apps/multiplatform/common/src/commonMain/cpp/android/libs/$abi
+            rm -rf "$dir"; mkdir -p "$dir"
+            tar -C "$dir" -xzf ~/core/android-core-$abi.tar.gz
+            echo "== $abi"; ls -la "$dir"
+            file "$dir/libsimplex.so"
+          done
+          file apps/multiplatform/common/src/commonMain/cpp/android/libs/arm64-v8a/libsimplex.so | grep -q aarch64 || { echo "::error::Zły rdzeń w arm64-v8a"; exit 1; }
+          file apps/multiplatform/common/src/commonMain/cpp/android/libs/armeabi-v7a/libsimplex.so | grep -q ' ARM,' || { echo "::error::Zły rdzeń w armeabi-v7a"; exit 1; }
 
       - name: Java
         uses: actions/setup-java@v4
