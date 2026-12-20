@@ -174,7 +174,77 @@ def main() -> None:
     replace_re(call_ts, r"  const defaultIceServers: RTCIceServer\[\] = \[\n.*?\n  \]\n",
                "  const defaultIceServers: RTCIceServer[] = [\n" + indent(js_list, 4) + "\n  ]\n")
 
-    # 4. Final check: no SimpleX/Flux servers left in what the app uses.
+    # 4. Screen protection always on (no screenshots / screen recording) + watermark with the profile name.
+    app_src = root / "apps/multiplatform/android/src/main/java/chat/simplex/app"
+    protect_src = Path(__file__).resolve().parent / "android/NovaProtect.kt"
+    (app_src / "NovaProtect.kt").write_text(protect_src.read_text(encoding="utf-8"), encoding="utf-8")
+    main = app_src / "MainActivity.kt"
+    replace_re(main,
+               r"    if \(ChatController\.appPrefs\.privacyProtectScreen\.get\(\)\) \{\n.*?\n    \}\n",
+               "")
+    replace(main, "    setContent {\n      AppScreen()\n    }\n",
+            "    setContent {\n      AppScreen()\n    }\n    NovaProtect.apply(this)\n")
+    call = app_src / "views/call/CallActivity.kt"
+    replace(call, "    setContent { CallActivityView() }\n",
+            "    setContent { CallActivityView() }\n    NovaProtect.apply(this)\n")
+    privacy = root / "apps/multiplatform/common/src/androidMain/kotlin/chat/simplex/common/views/usersettings/PrivacySettings.android.kt"
+    replace_re(privacy,
+               r"    val context = LocalContext\.current\n    SettingsPreferenceItem\(painterResource\(MR\.images\.ic_visibility_off\).*?\n    \}\n",
+               "")
+    t = main.read_text(encoding="utf-8")
+    if "privacyProtectScreen" in t or "NovaProtect.apply(this)" not in t:
+        fail(f"{main}: ochrona ekranu nie została podłączona")
+
+    # 5. Topics in groups (like Telegram): model + UI files and hooks.
+    common = root / "apps/multiplatform/common/src/commonMain/kotlin/chat/simplex/common"
+    nova_dir = Path(__file__).resolve().parent / "android"
+    (common / "model/NovaTopics.kt").write_text((nova_dir / "NovaTopics.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    (common / "views/chat/NovaTopicsView.kt").write_text((nova_dir / "NovaTopicsView.kt").read_text(encoding="utf-8"), encoding="utf-8")
+
+    api_kt = common / "model/SimpleXAPI.kt"
+    replace(api_kt,
+            "val cmd = CC.ApiSendMessages(type, id, scope, sendAsGroup, live, ttl, sign, composedMessages)",
+            "val cmd = CC.ApiSendMessages(type, id, scope, sendAsGroup, live, ttl, sign, NovaTopics.tagOutgoing(type, id, scope, composedMessages))")
+    replace(api_kt,
+            "CC.ApiUpdateChatItem(type, id, scope, itemId, updatedMessage, live)",
+            "CC.ApiUpdateChatItem(type, id, scope, itemId, NovaTopics.tagUpdated(type, scope, itemId, updatedMessage), live)")
+
+    model_kt = common / "model/ChatModel.kt"
+    replace(model_kt,
+            'val text = json["text"]?.jsonPrimitive?.content ?: generalGetString(MR.strings.unknown_message_format)',
+            'val text = NovaTopics.stripText(json["text"]?.jsonPrimitive?.content ?: generalGetString(MR.strings.unknown_message_format))')
+    replace(model_kt,
+            "@Serializable\nclass FormattedText(val text: String, val format: Format? = null) {",
+            "@Serializable(with = NovaFormattedTextSerializer::class)\nclass FormattedText(val text: String, val format: Format? = null) {")
+
+    chat_view = common / "views/chat/ChatView.kt"
+    replace(chat_view,
+            "            ) {\n              composeView(composeViewFocusRequester)\n            }\n",
+            "            ) {\n              Column {\n                NovaTopicsBar(chatInfo, remoteHostId)\n"
+            "                if (NovaTopics.canWrite(chatInfo)) composeView(composeViewFocusRequester) else NovaTopicsLocked(chatInfo)\n"
+            "              }\n            }\n")
+    replace(chat_view,
+            "            ChatBannerView()\n          }\n\n          val prevItem = listItem.prevItem\n          if (prevItem != null) {\n            DateSeparator(prevItem.meta.itemTs)\n          }\n        }\n      } else {\n",
+            "            ChatBannerView()\n          }\n\n          val prevItem = listItem.prevItem\n          if (prevItem != null) {\n            DateSeparator(prevItem.meta.itemTs)\n          }\n        }\n"
+            "      } else if (NovaTopics.hiddenByTopic(chat.chatInfo, item)) {\n        Spacer(Modifier.height(0.dp))\n      } else {\n")
+
+    welcome = common / "views/chat/group/WelcomeMessageView.kt"
+    replace(welcome,
+            'mutableStateOf(gInfo.groupProfile.description ?: "")',
+            'mutableStateOf(NovaTopics.visibleDescription(gInfo.groupProfile.description) ?: "")')
+    replace(welcome,
+            "gInfo.groupProfile.copy(description = welcome)",
+            "gInfo.groupProfile.copy(description = NovaTopics.withConfig(welcome, NovaTopics.config(gInfo)))")
+    replace(welcome,
+            'return welcomeText.value == groupInfo.groupProfile.description || (welcomeText.value == "" && groupInfo.groupProfile.description == null)',
+            'return welcomeText.value == NovaTopics.visibleDescription(groupInfo.groupProfile.description) || (welcomeText.value == "" && NovaTopics.visibleDescription(groupInfo.groupProfile.description) == null)')
+
+    group_info = common / "views/chat/group/GroupChatInfoView.kt"
+    replace(group_info,
+            "if (groupInfo.groupProfile.description != null || (groupInfo.isOwner && groupInfo.businessChat?.chatType == null)) {\n          AddOrEditWelcomeMessage(groupInfo.groupProfile.description, addOrEditWelcomeMessage)",
+            "if (NovaTopics.visibleDescription(groupInfo.groupProfile.description) != null || (groupInfo.isOwner && groupInfo.businessChat?.chatType == null)) {\n          AddOrEditWelcomeMessage(NovaTopics.visibleDescription(groupInfo.groupProfile.description), addOrEditWelcomeMessage)")
+
+    # 6. Final check: no SimpleX/Flux servers left in what the app uses.
     preset_section = chat.read_text(encoding="utf-8").split("presetServers =", 1)[1].split("shortLinkPresetServers", 1)[0]
     for bad in ("simplexChatSMPServers", "fluxSMPServers", "fluxXFTPServers", "defaultXFTPServers", "simplexChatRelays"):
         if bad in preset_section:
