@@ -176,8 +176,7 @@ def main() -> None:
 
     # 4. Screen protection always on (no screenshots / screen recording) + watermark with the profile name.
     app_src = root / "apps/multiplatform/android/src/main/java/chat/simplex/app"
-    protect_src = Path(__file__).resolve().parent / "android/NovaProtect.kt"
-    (app_src / "NovaProtect.kt").write_text(protect_src.read_text(encoding="utf-8"), encoding="utf-8")
+    (app_src / "NovaProtect.kt").write_text(nova_file("NovaProtect.kt").read_text(encoding="utf-8"), encoding="utf-8")
     main = app_src / "MainActivity.kt"
     replace_re(main,
                r"    if \(ChatController\.appPrefs\.privacyProtectScreen\.get\(\)\) \{\n.*?\n    \}\n",
@@ -197,9 +196,8 @@ def main() -> None:
 
     # 5. Topics in groups (like Telegram): model + UI files and hooks.
     common = root / "apps/multiplatform/common/src/commonMain/kotlin/chat/simplex/common"
-    nova_dir = Path(__file__).resolve().parent / "android"
-    (common / "model/NovaTopics.kt").write_text((nova_dir / "NovaTopics.kt").read_text(encoding="utf-8"), encoding="utf-8")
-    (common / "views/chat/NovaTopicsView.kt").write_text((nova_dir / "NovaTopicsView.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    (common / "model/NovaTopics.kt").write_text(nova_file("NovaTopics.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    (common / "views/chat/NovaTopicsView.kt").write_text(nova_file("NovaTopicsView.kt").read_text(encoding="utf-8"), encoding="utf-8")
 
     api_kt = common / "model/SimpleXAPI.kt"
     replace(api_kt,
@@ -258,6 +256,15 @@ def main() -> None:
     print(f"  XFTP: {', '.join(host(s) for s in xftp)}")
     print(f"  ICE:  {len(ice)} serwer(y)" + ("" if ice else " – połączenia tylko bezpośrednie"))
     print(f"  domeny: {', '.join(domains)}")
+
+
+def nova_file(name: str) -> Path:
+    """Plik Kotlin Nova – w nova/android/ albo bezpośrednio w nova/."""
+    here = Path(__file__).resolve().parent
+    for p in (here / "android" / name, here / name):
+        if p.is_file():
+            return p
+    fail(f"Brak pliku {name} w folderze nova/ ani nova/android/")
 
 
 def ice_js(s: str) -> str:
