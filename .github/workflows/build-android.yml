@@ -65,7 +65,11 @@ jobs:
 
       - name: Wczytaj nova/config.env
         run: |
-          set -a; . ./nova/config.env; set +a
+          # pliki Nova mogą leżeć w folderze nova/ albo bezpośrednio w głównym folderze repo
+          if [ -f nova/config.env ]; then NOVA_DIR=nova; elif [ -f config.env ]; then NOVA_DIR=.; else echo "::error::Brak pliku config.env (ani w nova/, ani w głównym folderze)"; exit 1; fi
+          echo "NOVA_DIR=$NOVA_DIR" >> "$GITHUB_ENV"
+          echo "Pliki Nova z: $NOVA_DIR"
+          set -a; . "./$NOVA_DIR/config.env"; set +a
           for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF NOVA_SUPPORT_LINK NOVA_UPDATE_URL; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
 
       - name: Pobierz kod SimpleX ${{ env.SIMPLEX_REF }}
@@ -82,7 +86,7 @@ jobs:
           NOVA_SMP_SERVERS: ${{ secrets.NOVA_SMP_SERVERS }}
           NOVA_XFTP_SERVERS: ${{ secrets.NOVA_XFTP_SERVERS }}
           NOVA_ICE_SERVERS: ${{ secrets.NOVA_ICE_SERVERS }}
-        run: python3 nova/apply.py sx
+        run: python3 "$NOVA_DIR/apply.py" sx
 
       - name: Zbuduj rdzeń
         working-directory: sx
@@ -109,7 +113,11 @@ jobs:
 
       - name: Wczytaj nova/config.env
         run: |
-          set -a; . ./nova/config.env; set +a
+          # pliki Nova mogą leżeć w folderze nova/ albo bezpośrednio w głównym folderze repo
+          if [ -f nova/config.env ]; then NOVA_DIR=nova; elif [ -f config.env ]; then NOVA_DIR=.; else echo "::error::Brak pliku config.env (ani w nova/, ani w głównym folderze)"; exit 1; fi
+          echo "NOVA_DIR=$NOVA_DIR" >> "$GITHUB_ENV"
+          echo "Pliki Nova z: $NOVA_DIR"
+          set -a; . "./$NOVA_DIR/config.env"; set +a
           for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF NOVA_SUPPORT_LINK NOVA_UPDATE_URL; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
 
       - name: Pobierz kod SimpleX ${{ env.SIMPLEX_REF }}
@@ -125,7 +133,7 @@ jobs:
           NOVA_SMP_SERVERS: ${{ secrets.NOVA_SMP_SERVERS }}
           NOVA_XFTP_SERVERS: ${{ secrets.NOVA_XFTP_SERVERS }}
           NOVA_ICE_SERVERS: ${{ secrets.NOVA_ICE_SERVERS }}
-        run: python3 nova/apply.py sx
+        run: python3 "$NOVA_DIR/apply.py" sx
 
       - name: Pobierz rdzenie
         uses: actions/download-artifact@v4
