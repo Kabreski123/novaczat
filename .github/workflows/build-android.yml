@@ -44,7 +44,7 @@ jobs:
       - name: Wczytaj nova/config.env
         run: |
           set -a; . ./nova/config.env; set +a
-          for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+          for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF NOVA_SUPPORT_LINK NOVA_UPDATE_URL; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
 
       - name: Pobierz kod SimpleX ${{ env.SIMPLEX_REF }}
         uses: actions/checkout@v4
@@ -88,7 +88,7 @@ jobs:
       - name: Wczytaj nova/config.env
         run: |
           set -a; . ./nova/config.env; set +a
-          for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
+          for v in NOVA_APP_NAME NOVA_APP_ID NOVA_WEBSITE SIMPLEX_REF NOVA_SUPPORT_LINK NOVA_UPDATE_URL; do echo "$v=${!v}" >> "$GITHUB_ENV"; done
 
       - name: Pobierz kod SimpleX ${{ env.SIMPLEX_REF }}
         uses: actions/checkout@v4
@@ -149,6 +149,12 @@ jobs:
           KEY_PASS: ${{ secrets.NOVA_KEY_PASSWORD }}
         run: |
           printf 'compression.level=0\ndebuggable=false\n' > local.properties
+          # własny numer wersji: rośnie z każdym budowaniem, żeby aktualizacje instalowały się na starą wersję
+          base=$(grep '^android.version_name=' gradle.properties | cut -d= -f2)
+          code=$((1000000 + GITHUB_RUN_NUMBER))
+          sed -i "s/^android.version_code=.*/android.version_code=$code/" gradle.properties
+          sed -i "s/^android.version_name=.*/android.version_name=$base-nova.$GITHUB_RUN_NUMBER/" gradle.properties
+          echo "Wersja: $base-nova.$GITHUB_RUN_NUMBER ($code)"
           ./gradlew --no-daemon --console=plain \
             -Psimplex.assets.dir=../../assets \
             -Pandroid.injected.testOnly=false \
@@ -167,6 +173,8 @@ jobs:
             [ -n "$apk" ] || { echo "::error::Nie znaleziono APK dla $abi"; exit 1; }
             cp "$apk" "$RUNNER_TEMP/out/NovaChat-$ver-$tag.apk"
           done
+          printf '{\n  "versionCode": %s,\n  "versionName": "%s",\n  "arm64": "https://TWOJ-SERWER/NovaChat-%s-arm64.apk",\n  "armv7a": "https://TWOJ-SERWER/NovaChat-%s-armv7a-32bit.apk",\n  "notes": "Nowa wersja Nova Chat"\n}\n' \
+            "$code" "$ver" "$ver" "$ver" > "$RUNNER_TEMP/out/version.json"
           ls -la "$RUNNER_TEMP/out"
 
       - name: Sprawdź podpis, nazwę pakietu i testOnly
@@ -185,7 +193,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NovaChat-APK
-          path: ${{ runner.temp }}/out/*.apk
+          path: |
+            ${{ runner.temp }}/out/*.apk
+            ${{ runner.temp }}/out/version.json
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
