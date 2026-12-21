@@ -148,7 +148,8 @@ jobs:
           KEY_ALIAS: ${{ secrets.NOVA_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.NOVA_KEY_PASSWORD }}
         run: |
-          printf 'compression.level=0\ndebuggable=false\n' > local.properties
+          # compression.level=9: biblioteki w APK są skompresowane (jak w oficjalnym SimpleX) – APK ok. 4–5x mniejszy
+          printf 'compression.level=9\ndebuggable=false\n' > local.properties
           # własny numer wersji: rośnie z każdym budowaniem, żeby aktualizacje instalowały się na starą wersję
           base=$(grep '^android.version_name=' gradle.properties | cut -d= -f2)
           code=$((1000000 + GITHUB_RUN_NUMBER))
@@ -168,7 +169,10 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           for pair in "arm64-v8a:arm64" "armeabi-v7a:armv7a-32bit"; do
             abi=${pair%%:*}; tag=${pair##*:}
-            apk=$(find android/build/outputs -name "*${abi}*release*.apk" | head -n 1)
+            # po kompresji gradle zmienia nazwy na simplex.apk (64-bit) i simplex-armv7a.apk (32-bit)
+            if [ "$abi" = "arm64-v8a" ]; then want=simplex.apk; else want=simplex-armv7a.apk; fi
+            apk=$(find android/build/outputs -name "$want" | head -n 1)
+            [ -n "$apk" ] || apk=$(find android/build/outputs -name "*${abi}*release*.apk" | head -n 1)
             [ -n "$apk" ] || apk=$(find android/build -name "*${abi}*release*.apk" | head -n 1)
             [ -n "$apk" ] || { echo "::error::Nie znaleziono APK dla $abi"; exit 1; }
             cp "$apk" "$RUNNER_TEMP/out/NovaChat-$ver-$tag.apk"
