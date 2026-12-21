@@ -22,6 +22,9 @@ object NovaSpeech {
    */
   var transcriber: ((String, (String?) -> Unit) -> Unit)? = null
 
+  /** Powód ostatniego niepowodzenia (ustawiany przez aplikację Android). */
+  var lastError: String? = null
+
   fun offer(filePath: String, sendText: (String) -> Unit, sendVoice: () -> Unit) {
     val t = transcriber ?: return
     ModalManager.end.showModalCloseable { close -> NovaDictateView(filePath, t, sendText, sendVoice, close) }
@@ -39,8 +42,11 @@ fun NovaDictateView(
   var text by remember { mutableStateOf("") }
   // 0 – rozpoznaję, 1 – gotowe, 2 – nie udało się
   var state by remember { mutableStateOf(0) }
+  var reason by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(filePath) {
+    NovaSpeech.lastError = null
     transcriber(filePath) { res ->
+      reason = NovaSpeech.lastError
       if (res.isNullOrBlank()) {
         state = 2
       } else {
@@ -68,10 +74,17 @@ fun NovaDictateView(
         Spacer(Modifier.width(12.dp))
         Text("Rozpoznaję mowę…")
       }
-      2 -> Text(
-        "Nie udało się rozpoznać mowy. Możesz wysłać głosówkę albo wpisać tekst ręcznie poniżej.",
-        color = MaterialTheme.colors.error
-      )
+      2 -> Column {
+        Text(
+          "Nie udało się rozpoznać mowy. Możesz wysłać głosówkę albo wpisać tekst ręcznie poniżej.",
+          color = MaterialTheme.colors.error
+        )
+        val r = reason
+        if (r != null) {
+          Spacer(Modifier.height(6.dp))
+          Text(r, color = MaterialTheme.colors.secondary, fontSize = 14.sp)
+        }
+      }
       else -> {}
     }
     Spacer(Modifier.height(12.dp))

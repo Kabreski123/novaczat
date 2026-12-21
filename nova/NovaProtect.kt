@@ -31,6 +31,33 @@ object NovaProtect {
   private const val WATERMARK_TAG = "nova_watermark"
 
   /** Blokuje zrzuty i nagrywanie ekranu oraz nakłada znak wodny. Wywołać po setContent. */
+  /** Przy pierwszym uruchomieniu: najważniejsze wskazówki (bateria/autostart, zapraszanie). */
+  private fun showWelcomeOnce(activity: Activity) {
+    try {
+      val prefs = activity.getSharedPreferences("nova", Context.MODE_PRIVATE)
+      if (prefs.getBoolean("welcome_shown", false)) return
+      prefs.edit().putBoolean("welcome_shown", true).apply()
+      AlertDialog.Builder(activity)
+        .setTitle("Witaj w Nova Chat")
+        .setMessage(
+          "Kilka rzeczy na start:\n\n" +
+          "🔋 Żeby wiadomości przychodziły od razu, ustaw dla Nova Chat: Autostart – włączony, " +
+          "Oszczędzanie baterii – bez ograniczeń, Powiadomienia – włączone.\n\n" +
+          "🔗 Znajomych dodajesz linkiem z przycisku ＋. Link wklejaj w Nova Chat (＋ → Wklej link), nie otwieraj go w przeglądarce.\n\n" +
+          "🔒 Rozmowy idą tylko przez prywatne serwery Nova i są szyfrowane end-to-end."
+        )
+        .setPositiveButton("Ustawienia aplikacji") { _, _ ->
+          try {
+            activity.startActivity(
+              Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
+            )
+          } catch (_: Exception) { }
+        }
+        .setNegativeButton("Później", null)
+        .show()
+    } catch (_: Exception) { }
+  }
+
   /** Po każdej nowej instalacji pokazuje raz wersję, żeby było widać, że wgrała się nowa. */
   private fun showVersionOnce(activity: Activity) {
     try {
@@ -44,7 +71,7 @@ object NovaProtect {
   }
 
   fun apply(activity: Activity) {
-    if (activity is MainActivity) showVersionOnce(activity)
+    if (activity is MainActivity) { showVersionOnce(activity); showWelcomeOnce(activity) }
     NovaUpdate.check(activity)
     NovaTranscriber.install(activity)
     if (activity is MainActivity) {
@@ -127,8 +154,8 @@ object NovaUpdate {
 class NovaWatermarkView(context: Context) : View(context) {
   private val density = resources.displayMetrics.density
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-    color = Color.argb(34, 128, 128, 128)
-    textSize = 15f * density
+    color = Color.argb(22, 128, 128, 128)
+    textSize = 13f * density
     typeface = Typeface.DEFAULT_BOLD
   }
   private val dateFormat = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
@@ -164,8 +191,8 @@ class NovaWatermarkView(context: Context) : View(context) {
     val w = width.toFloat()
     val h = height.toFloat()
     if (w <= 0f || h <= 0f) return
-    val stepX = paint.measureText(text) + 70f * density
-    val stepY = 110f * density
+    val stepX = paint.measureText(text) + 150f * density
+    val stepY = 190f * density
     canvas.save()
     canvas.rotate(-30f, w / 2f, h / 2f)
     var y = -h

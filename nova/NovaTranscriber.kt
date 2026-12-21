@@ -36,38 +36,82 @@ object NovaTranscriber {
   private fun transcribe(ctx: Context, path: String, done: (String?) -> Unit) {
     val main = Handler(Looper.getMainLooper())
     Thread {
-      val decoded = try { decodeToPcm(path) } catch (e: Exception) { null }
-      if (decoded == null) {
-        main.post { done(null) }
-      } else {
-        main.post { recognize(ctx, decoded.first, decoded.second, done) }
+      val decoded = try { decodeToPcm(path)?.let { to16k(it.first, it.second) } } catch (e: Exception) { null }
+      main.post {
+        if (decoded == null) {
+          NovaSpeech.lastError = "Nie udało się odczytać nagrania."
+          done(null)
+        } else {
+          // 1. próba: sesja z segmentami (całe nagranie); 2. próba: zwykła, gdy telefon nie obsługuje segmentów
+          recognize(ctx, decoded, 16000, segmented = true) { text, err ->
+            if (text != null || err == 12 || err == 13) finishWith(ctx, text, err, done)
+            else recognize(ctx, decoded, 16000, segmented = false) { t2, e2 -> finishWith(ctx, t2, e2 ?: err, done) }
+          }
+        }
       }
     }.start()
   }
 
-  private fun recognize(ctx: Context, pcm: ByteArray, sampleRate: Int, done: (String?) -> Unit) {
-    if (Build.VERSION.SDK_INT < 33) { done(null); return }
+  private fun finishWith(ctx: Context, text: String?, err: Int?, done: (String?) -> Unit) {
+    if (text == null) {
+      NovaSpeech.lastError = describe(err)
+      if ((err == 12 || err == 13) && Build.VERSION.SDK_INT >= 33) {
+        try {
+          val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
+          r.triggerModelDownload(baseIntent())
+          Handler(Looper.getMainLooper()).postDelayed({ try { r.destroy() } catch (_: Exception) { } }, 5000L)
+          NovaSpeech.lastError = "Brak pakietu mowy dla języka ${Locale.getDefault().displayLanguage} na telefonie. " +
+            "Uruchomiłem jego pobieranie – spróbuj ponownie za kilka minut (najlepiej na Wi-Fi). " +
+            "Możesz też pobrać go ręcznie: Ustawienia → Google → Rozpoznawanie mowy offline."
+        } catch (_: Exception) { }
+      }
+    }
+    done(text)
+  }
+
+  private fun describe(err: Int?): String = when (err) {
+    null -> "Nie rozpoznano żadnych słów."
+    3 -> "Błąd odczytu dźwięku (kod 3)."
+    5 -> "Rozpoznawanie mowy na telefonie nie przyjęło nagrania (kod 5)."
+    6, 7 -> "Nie rozpoznano żadnych słów – mów wyraźniej albo bliżej telefonu."
+    8 -> "Rozpoznawanie mowy jest zajęte – spróbuj za chwilę (kod 8)."
+    9 -> "Brak uprawnień do rozpoznawania mowy (kod 9)."
+    12, 13 -> "Brak pakietu mowy dla tego języka na telefonie."
+    else -> "Rozpoznawanie mowy na telefonie zwróciło błąd (kod $err)."
+  }
+
+  private fun baseIntent(): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+    putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+  }
+
+  /** wynik: (tekst albo null, kod błędu albo null) */
+  private fun recognize(ctx: Context, pcm: ByteArray, sampleRate: Int, segmented: Boolean, done: (String?, Int?) -> Unit) {
+    if (Build.VERSION.SDK_INT < 33) { done(null, null); return }
     val main = Handler(Looper.getMainLooper())
     val recognizer = try { SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx) } catch (e: Exception) { null }
-    if (recognizer == null) { done(null); return }
+    if (recognizer == null) { done(null, 5); return }
     val pipe = ParcelFileDescriptor.createPipe()
     val readEnd = pipe[0]
     val writeEnd = pipe[1]
     val parts = StringBuilder()
     var finished = false
+    var timeout: Runnable? = null
 
-    fun finish(result: String?) {
+    fun finish(err: Int?) {
       if (finished) return
       finished = true
-      main.removeCallbacksAndMessages(null)
+      timeout?.let { main.removeCallbacks(it) }
       try { recognizer.destroy() } catch (e: Exception) { }
       try { readEnd.close() } catch (e: Exception) { }
-      done(result?.trim()?.takeIf { it.isNotEmpty() })
+      val text = parts.toString().trim().takeIf { it.isNotEmpty() }
+      done(text, if (text == null) err else null)
     }
+    timeout = Runnable { finish(null) }
 
     fun addResults(bundle: Bundle?) {
-      val list = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-      val best = list?.firstOrNull()?.trim()
+      val best = bundle?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
       if (!best.isNullOrEmpty()) {
         if (parts.isNotEmpty()) parts.append(' ')
         parts.append(best)
@@ -82,36 +126,65 @@ object NovaTranscriber {
       override fun onEndOfSpeech() {}
       override fun onPartialResults(partialResults: Bundle?) {}
       override fun onEvent(eventType: Int, params: Bundle?) {}
-      override fun onError(error: Int) { finish(parts.toString()) }
-      override fun onResults(results: Bundle?) { addResults(results); finish(parts.toString()) }
+      override fun onError(error: Int) { finish(error) }
+      override fun onResults(results: Bundle?) { addResults(results); finish(null) }
       override fun onSegmentResults(segmentResults: Bundle) { addResults(segmentResults) }
-      override fun onEndOfSegmentedSession() { finish(parts.toString()) }
+      override fun onEndOfSegmentedSession() { finish(null) }
     })
 
-    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-      putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-      putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
-      putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+    val intent = baseIntent().apply {
       putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readEnd)
       putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
       putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
       putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, sampleRate)
-      putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
+      if (segmented) putExtra(RecognizerIntent.EXTRA_SEGMENTED_SESSION, RecognizerIntent.EXTRA_AUDIO_SOURCE)
     }
     // zabezpieczenie: po 2 minutach kończymy z tym, co jest
-    main.postDelayed({ finish(parts.toString()) }, 120_000L)
+    main.postDelayed(timeout!!, 120_000L)
     try {
       recognizer.startListening(intent)
     } catch (e: Exception) {
-      finish(null)
+      finish(5)
       return
     }
     Thread {
       try {
-        ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { it.write(pcm) }
+        ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
+          // podajemy dźwięk w tempie zbliżonym do mowy na żywo (część telefonów tego wymaga)
+          val chunk = sampleRate / 10 * 2 // 100 ms
+          var i = 0
+          while (i < pcm.size) {
+            val n = minOf(chunk, pcm.size - i)
+            out.write(pcm, i, n)
+            i += n
+            Thread.sleep(25)
+          }
+          // chwila ciszy na końcu, żeby rozpoznawanie domknęło ostatnie zdanie
+          out.write(ByteArray(sampleRate * 2))
+        }
       } catch (e: Exception) {
       }
     }.start()
+  }
+
+  /** Przelicza PCM 16-bit mono na 16 kHz (tego oczekuje większość rozpoznawania mowy). */
+  private fun to16k(pcm: ByteArray, rate: Int): ByteArray {
+    if (rate == 16000 || rate <= 0) return pcm
+    val inSamples = pcm.size / 2
+    val outSamples = (inSamples.toLong() * 16000 / rate).toInt()
+    val out = ByteArray(outSamples * 2)
+    for (o in 0 until outSamples) {
+      val pos = o.toDouble() * rate / 16000
+      val i = pos.toInt().coerceAtMost(inSamples - 1)
+      val j = (i + 1).coerceAtMost(inSamples - 1)
+      val f = pos - i
+      val a = ((pcm[2 * i + 1].toInt() shl 8) or (pcm[2 * i].toInt() and 0xff))
+      val b = ((pcm[2 * j + 1].toInt() shl 8) or (pcm[2 * j].toInt() and 0xff))
+      val v = (a + (b - a) * f).toInt().coerceIn(-32768, 32767)
+      out[2 * o] = (v and 0xff).toByte()
+      out[2 * o + 1] = ((v shr 8) and 0xff).toByte()
+    }
+    return out
   }
 
   /** Dekoduje głosówkę (m4a/AAC) do PCM 16-bit mono. Zwraca (dane, częstotliwość próbkowania). */

@@ -22,8 +22,15 @@ import kotlinx.serialization.json.Json
 data class NovaTopic(
   @SerialName("i") val id: String,
   @SerialName("n") val name: String,
-  @SerialName("w") val writeRole: GroupMemberRole = GroupMemberRole.Member
-)
+  @SerialName("w") val writeRole: GroupMemberRole = GroupMemberRole.Member,
+  /** Emoji tematu (puste = „#”). */
+  @SerialName("e") val emoji: String = "",
+  /** Przypięta wiadomość tematu (pusta = brak). */
+  @SerialName("p") val pinned: String = ""
+) {
+  val badge: String get() = emoji.ifBlank { "#" }
+  val title: String get() = "$badge $name"
+}
 
 @Serializable
 data class NovaTopicsConfig(
@@ -32,9 +39,11 @@ data class NovaTopicsConfig(
   /** Zrzuty ekranu w grupie: "none" – nikt, "all" – wszyscy, "some" – wybrani (właściciel zawsze może). */
   @SerialName("s") val screenshots: String = "none",
   /** memberId osób, które mogą robić zrzuty, gdy screenshots == "some". */
-  @SerialName("a") val allowedScreenshots: List<String> = emptyList()
+  @SerialName("a") val allowedScreenshots: List<String> = emptyList(),
+  /** Przypięta wiadomość w widoku „Wszystkie”. */
+  @SerialName("gp") val groupPinned: String = ""
 ) {
-  val isEmpty: Boolean get() = topics.isEmpty() && screenshots == "none"
+  val isEmpty: Boolean get() = topics.isEmpty() && screenshots == "none" && groupPinned.isBlank()
 }
 
 /** Most między wspólnym kodem a Androidem: czy w otwartym czacie wolno robić zrzuty ekranu. */
@@ -50,7 +59,7 @@ object NovaScreen {
 
 object NovaTopics {
   private val topicRe = Regex("^⟦nt:([a-z0-9]{1,32})⟧ ?")
-  private val cfgRe = Regex("\\s*⟦nova-cfg:([0-9a-f]*)⟧")
+  private val cfgRe = Regex("\\s*⟦nova-cfg(2?):([0-9A-Za-z_\\-]*)⟧")
   private val cfgJson = Json { ignoreUnknownKeys = true; encodeDefaults = false }
 
   /** groupId -> wybrany temat (brak wpisu = „Wszystkie”). */
@@ -99,7 +108,7 @@ object NovaTopics {
     if (selected[g.groupId] != null) return null
     if (item.content.msgContent == null) return null
     val id = topicIdOf(item) ?: return null
-    return config(g)?.topics?.firstOrNull { it.id == id }?.name
+    return config(g)?.topics?.firstOrNull { it.id == id }?.title
   }
 
   /** Usuwa ukryte znaczniki z tekstu do wyświetlenia. */
@@ -118,15 +127,41 @@ object NovaTopics {
   private fun hexDecode(h: String): String =
     h.chunked(2).map { it.toInt(16).toByte() }.toByteArray().decodeToString()
 
+  @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+  private fun b64Encode(s: String): String =
+    kotlin.io.encoding.Base64.UrlSafe.encode(s.encodeToByteArray()).trimEnd('=')
+
+  @OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+  private fun b64Decode(s: String): String {
+    val pad = (4 - s.length % 4) % 4
+    return kotlin.io.encoding.Base64.UrlSafe.decode(s + "=".repeat(pad)).decodeToString()
+  }
+
   fun config(g: GroupInfo): NovaTopicsConfig? {
     val d = g.groupProfile.description ?: return null
-    val hex = cfgRe.find(d)?.groupValues?.get(1) ?: return null
+    val m = cfgRe.find(d) ?: return null
+    val v2 = m.groupValues[1] == "2"
+    val data = m.groupValues[2]
     val cfg = try {
-      cfgJson.decodeFromString(NovaTopicsConfig.serializer(), hexDecode(hex))
+      cfgJson.decodeFromString(NovaTopicsConfig.serializer(), if (v2) b64Decode(data) else hexDecode(data))
     } catch (e: Exception) {
       null
     }
     return cfg?.takeIf { !it.isEmpty }
+  }
+
+  /** Długość zakodowanej konfiguracji – żeby nie przekroczyć limitu wiadomości. */
+  fun encodedSize(cfg: NovaTopicsConfig): Int =
+    b64Encode(cfgJson.encodeToString(NovaTopicsConfig.serializer(), cfg)).length
+
+  const val MAX_ENCODED = 9000
+
+  /** Przypięta wiadomość dla aktualnego widoku (temat albo „Wszystkie”). */
+  fun pinnedFor(g: GroupInfo): String? {
+    val cfg = config(g) ?: return null
+    val sel = selected[g.groupId]
+    val p = if (sel == null) cfg.groupPinned else cfg.topics.firstOrNull { it.id == sel }?.pinned ?: ""
+    return p.trim().ifEmpty { null }
   }
 
   /** Opis grupy bez ukrytego bloku konfiguracji (to, co widzi i edytuje człowiek). */
@@ -140,7 +175,7 @@ object NovaTopics {
   fun withConfig(visible: String?, cfg: NovaTopicsConfig?): String? {
     val base = visible?.trimEnd() ?: ""
     if (cfg == null || cfg.isEmpty) return if (base.isEmpty()) null else base
-    val block = "⟦nova-cfg:" + hexEncode(cfgJson.encodeToString(NovaTopicsConfig.serializer(), cfg)) + "⟧"
+    val block = "⟦nova-cfg2:" + b64Encode(cfgJson.encodeToString(NovaTopicsConfig.serializer(), cfg)) + "⟧"
     return if (base.isEmpty()) block else base + "\n\n" + block
   }
 
@@ -191,7 +226,7 @@ object NovaTopics {
     val g = groupOf(chatInfo) ?: return false
     val isMsg = item.content.msgContent != null
     val raw = item.meta.itemText
-    if (isMsg && raw.contains("⟦nova-cfg:") && stripText(raw).isBlank() && item.file == null) return true
+    if (isMsg && raw.contains("⟦nova-cfg") && stripText(raw).isBlank() && item.file == null) return true
     val cfg = config(g)
     val itemTopicId = if (isMsg) topicIdOf(raw) else null
     if (cfg != null && itemTopicId != null) {

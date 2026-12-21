@@ -207,6 +207,9 @@ def main() -> None:
     (app_src / "NovaTranscriber.kt").write_text(nova_file("NovaTranscriber.kt").read_text(encoding="utf-8"), encoding="utf-8")
     compose_kt = common / "views/chat/ComposeView.kt"
     replace(compose_kt,
+            "  val cancelledLinks = rememberSaveable { mutableSetOf<String>() }\n",
+            "  val cancelledLinks = rememberSaveable { mutableSetOf<String>() }\n  NovaQuickBind(composeState)\n")
+    replace(compose_kt,
             "    composeState.value = composeState.value.copy(preview = ComposePreview.VoicePreview(filePath, durationMs, finished))\n  }\n",
             "    composeState.value = composeState.value.copy(preview = ComposePreview.VoicePreview(filePath, durationMs, finished))\n"
             "    if (finished) {\n"
@@ -294,6 +297,16 @@ def main() -> None:
             t = re.sub(r'(<string name="you_can_connect_to_simplex_chat_founder">).*?(</string>)',
                        lambda m: m.group(1) + ('<![CDATA[Możesz <font color="#0088ff">napisać do supportu ' + app_name + '</font>.]]>' if pl
                                                else '<![CDATA[You can <font color="#0088ff">contact ' + app_name + ' support</font>.]]>') + m.group(2), t)
+        lang = strings.parent.name
+        if lang in ("base", "pl"):
+            be_free = "Nova Chat\\nprywatnie i bez pośredników" if lang == "pl" else "Nova Chat\\nprivate and yours"
+            secure = ("Wiadomości tylko przez prywatne serwery Nova, szyfrowane end-to-end." if lang == "pl"
+                      else "Messages only through private Nova servers, end-to-end encrypted.")
+            for key, val in (("onboarding_be_free", be_free), ("onboarding_private_and_secure", secure)):
+                if f'<string name="{key}">' in t:
+                    t = re.sub(r'(<string name="' + key + r'">)[^<]*(</string>)', lambda m, v=val: m.group(1) + v + m.group(2), t)
+                else:
+                    t = t.replace("</resources>", f'  <string name="{key}">{val}</string>\n</resources>', 1)
         strings.write_text(t, encoding="utf-8")
 
     # 7. Nova Chat launcher icon (adaptive vector icon) for all icon variants.
@@ -306,6 +319,18 @@ def main() -> None:
         fail("Nie znaleziono ikon w mipmap-anydpi-v26")
     for f in icons:
         f.write_text(adaptive, encoding="utf-8")
+
+    # 7b. Logo Nova Chat na ekranie powitalnym i w połączeniach (zamiast logo SimpleX).
+    logo_targets = {
+        "nova_logo.png": [res_dir / "images/logo@4x.png", res / "drawable/logo.png"],
+        "nova_logo_light.png": [res_dir / "images/logo_light@4x.png", res / "drawable/logo_light.png"],
+    }
+    for src, targets in logo_targets.items():
+        data = nova_file(src).read_bytes()
+        for t in targets:
+            if not t.is_file():
+                fail(f"Brak pliku logo {t}")
+            t.write_bytes(data)
 
     # 8. Final check: no SimpleX/Flux servers left in what the app uses.
     preset_section = chat.read_text(encoding="utf-8").split("presetServers =", 1)[1].split("shortLinkPresetServers", 1)[0]
