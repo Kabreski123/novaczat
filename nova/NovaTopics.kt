@@ -8,6 +8,7 @@ package chat.simplex.common.model
 //   i pilnuje, kto może pisać w danym temacie.
 // Plik kopiowany do kodu aplikacji przez nova/apply.py.
 
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
@@ -27,8 +28,25 @@ data class NovaTopic(
 @Serializable
 data class NovaTopicsConfig(
   @SerialName("v") val version: Int = 1,
-  @SerialName("t") val topics: List<NovaTopic> = emptyList()
-)
+  @SerialName("t") val topics: List<NovaTopic> = emptyList(),
+  /** Zrzuty ekranu w grupie: "none" – nikt, "all" – wszyscy, "some" – wybrani (właściciel zawsze może). */
+  @SerialName("s") val screenshots: String = "none",
+  /** memberId osób, które mogą robić zrzuty, gdy screenshots == "some". */
+  @SerialName("a") val allowedScreenshots: List<String> = emptyList()
+) {
+  val isEmpty: Boolean get() = topics.isEmpty() && screenshots == "none"
+}
+
+/** Most między wspólnym kodem a Androidem: czy w otwartym czacie wolno robić zrzuty ekranu. */
+object NovaScreen {
+  var onChange: ((Boolean) -> Unit)? = null
+  private var current = false
+  fun set(allowed: Boolean) {
+    if (allowed == current) return
+    current = allowed
+    onChange?.invoke(allowed)
+  }
+}
 
 object NovaTopics {
   private val topicRe = Regex("^⟦nt:([a-z0-9]{1,32})⟧ ?")
@@ -37,6 +55,52 @@ object NovaTopics {
 
   /** groupId -> wybrany temat (brak wpisu = „Wszystkie”). */
   val selected = mutableStateMapOf<Long, String>()
+
+  // --- wyciszone tematy (zapamiętane na urządzeniu) ---
+  private const val MUTED_KEY = "nova_muted_topics"
+  private var mutedLoaded = false
+  val muted = mutableStateListOf<String>()
+
+  private fun mutedKey(groupId: Long, topicId: String) = "$groupId:$topicId"
+
+  private fun loadMuted() {
+    if (mutedLoaded) return
+    mutedLoaded = true
+    val s = try { chat.simplex.common.platform.settings.getStringOrNull(MUTED_KEY) } catch (e: Exception) { null }
+    if (!s.isNullOrEmpty()) muted.addAll(s.split(",").filter { it.isNotBlank() })
+  }
+
+  fun isMuted(groupId: Long, topicId: String): Boolean {
+    loadMuted()
+    return muted.contains(mutedKey(groupId, topicId))
+  }
+
+  fun toggleMuted(groupId: Long, topicId: String) {
+    loadMuted()
+    val k = mutedKey(groupId, topicId)
+    if (muted.contains(k)) muted.remove(k) else muted.add(k)
+    try { chat.simplex.common.platform.settings.putString(MUTED_KEY, muted.joinToString(",")) } catch (e: Exception) { }
+  }
+
+  /** Czy nie pokazywać powiadomienia o tej wiadomości (temat wyciszony). */
+  fun isMutedItem(cInfo: ChatInfo, item: ChatItem): Boolean {
+    val g = (cInfo as? ChatInfo.Group)?.groupInfo ?: return false
+    val t = topicIdOf(item) ?: return false
+    return isMuted(g.groupId, t)
+  }
+
+  /** Liczba nieprzeczytanych (wśród wczytanych wiadomości) w danym temacie. */
+  fun unreadCount(topicId: String): Int =
+    ChatModel.chatsContext.chatItems.value.count { it.isRcvNew && topicIdOf(it) == topicId }
+
+  /** Nazwa tematu wiadomości – do etykiety w widoku „Wszystkie”. */
+  fun labelFor(chatInfo: ChatInfo?, item: ChatItem): String? {
+    val g = groupOf(chatInfo) ?: return null
+    if (selected[g.groupId] != null) return null
+    if (item.content.msgContent == null) return null
+    val id = topicIdOf(item) ?: return null
+    return config(g)?.topics?.firstOrNull { it.id == id }?.name
+  }
 
   /** Usuwa ukryte znaczniki z tekstu do wyświetlenia. */
   fun stripText(text: String): String {
@@ -62,7 +126,7 @@ object NovaTopics {
     } catch (e: Exception) {
       null
     }
-    return cfg?.takeIf { it.topics.isNotEmpty() }
+    return cfg?.takeIf { !it.isEmpty }
   }
 
   /** Opis grupy bez ukrytego bloku konfiguracji (to, co widzi i edytuje człowiek). */
@@ -75,7 +139,7 @@ object NovaTopics {
   /** Składa opis grupy: widoczny tekst + ukryty blok konfiguracji tematów. */
   fun withConfig(visible: String?, cfg: NovaTopicsConfig?): String? {
     val base = visible?.trimEnd() ?: ""
-    if (cfg == null || cfg.topics.isEmpty()) return if (base.isEmpty()) null else base
+    if (cfg == null || cfg.isEmpty) return if (base.isEmpty()) null else base
     val block = "⟦nova-cfg:" + hexEncode(cfgJson.encodeToString(NovaTopicsConfig.serializer(), cfg)) + "⟧"
     return if (base.isEmpty()) block else base + "\n\n" + block
   }
@@ -97,6 +161,18 @@ object NovaTopics {
   }
 
   fun canManage(g: GroupInfo): Boolean = g.isOwner
+
+  /** Czy w tym czacie wolno robić zrzuty ekranu (tylko grupy z ustawieniem właściciela; właściciel zawsze). */
+  fun canScreenshot(chatInfo: ChatInfo?): Boolean {
+    val g = (chatInfo as? ChatInfo.Group)?.groupInfo ?: return false
+    if (g.isOwner) return true
+    val cfg = config(g) ?: return false
+    return when (cfg.screenshots) {
+      "all" -> true
+      "some" -> cfg.allowedScreenshots.contains(g.membership.memberId)
+      else -> false
+    }
+  }
 
   /** Czy bieżący użytkownik może pisać w wybranym temacie. */
   fun canWrite(chatInfo: ChatInfo?): Boolean {

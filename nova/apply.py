@@ -176,7 +176,12 @@ def main() -> None:
 
     # 4. Screen protection always on (no screenshots / screen recording) + watermark with the profile name.
     app_src = root / "apps/multiplatform/android/src/main/java/chat/simplex/app"
-    (app_src / "NovaProtect.kt").write_text(nova_file("NovaProtect.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    update_url = env("NOVA_UPDATE_URL", required=False)
+    if update_url and not re.match(r"^https://[^\s\"\\]+$", update_url):
+        fail("NOVA_UPDATE_URL musi zaczynać się od https:// i nie może mieć spacji ani cudzysłowów")
+    (app_src / "NovaProtect.kt").write_text(
+        nova_file("NovaProtect.kt").read_text(encoding="utf-8").replace("__NOVA_UPDATE_URL__", update_url),
+        encoding="utf-8")
     main = app_src / "MainActivity.kt"
     replace_re(main,
                r"    if \(ChatController\.appPrefs\.privacyProtectScreen\.get\(\)\) \{\n.*?\n    \}\n",
@@ -198,6 +203,23 @@ def main() -> None:
     common = root / "apps/multiplatform/common/src/commonMain/kotlin/chat/simplex/common"
     (common / "model/NovaTopics.kt").write_text(nova_file("NovaTopics.kt").read_text(encoding="utf-8"), encoding="utf-8")
     (common / "views/chat/NovaTopicsView.kt").write_text(nova_file("NovaTopicsView.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    (common / "views/chat/NovaSpeech.kt").write_text(nova_file("NovaSpeech.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    (app_src / "NovaTranscriber.kt").write_text(nova_file("NovaTranscriber.kt").read_text(encoding="utf-8"), encoding="utf-8")
+    compose_kt = common / "views/chat/ComposeView.kt"
+    replace(compose_kt,
+            "    composeState.value = composeState.value.copy(preview = ComposePreview.VoicePreview(filePath, durationMs, finished))\n  }\n",
+            "    composeState.value = composeState.value.copy(preview = ComposePreview.VoicePreview(filePath, durationMs, finished))\n"
+            "    if (finished) {\n"
+            "      NovaSpeech.offer(\n"
+            "        filePath,\n"
+            "        sendText = { t ->\n"
+            "          composeState.value = composeState.value.copy(message = ComposeMessage(t, TextRange(t.length)), preview = ComposePreview.NoPreview)\n"
+            "          sendMessage(null)\n"
+            "        },\n"
+            "        sendVoice = { sendMessage(null) }\n"
+            "      )\n"
+            "    }\n"
+            "  }\n")
 
     api_kt = common / "model/SimpleXAPI.kt"
     replace(api_kt,
@@ -218,13 +240,21 @@ def main() -> None:
     chat_view = common / "views/chat/ChatView.kt"
     replace(chat_view,
             "            ) {\n              composeView(composeViewFocusRequester)\n            }\n",
-            "            ) {\n              Column {\n                NovaTopicsBar(chatInfo, remoteHostId)\n"
+            "            ) {\n              Column {\n                NovaScreenshotPolicy(chatInfo)\n                NovaTopicsBar(chatInfo, remoteHostId)\n"
             "                if (NovaTopics.canWrite(chatInfo)) composeView(composeViewFocusRequester) else NovaTopicsLocked(chatInfo)\n"
             "              }\n            }\n")
     replace(chat_view,
             "            ChatBannerView()\n          }\n\n          val prevItem = listItem.prevItem\n          if (prevItem != null) {\n            DateSeparator(prevItem.meta.itemTs)\n          }\n        }\n      } else {\n",
             "            ChatBannerView()\n          }\n\n          val prevItem = listItem.prevItem\n          if (prevItem != null) {\n            DateSeparator(prevItem.meta.itemTs)\n          }\n        }\n"
             "      } else if (NovaTopics.hiddenByTopic(chat.chatInfo, item)) {\n        Spacer(Modifier.height(0.dp))\n      } else {\n")
+
+    replace(chat_view,
+            "        if (last != null) {\n          // no using separate item(){} block",
+            "        NovaTopicLabel(chat.chatInfo, item)\n        if (last != null) {\n          // no using separate item(){} block")
+    ntf = common / "platform/NtfManager.kt"
+    replace(ntf,
+            "      cItem.showNotification &&\n      cInfo.ntfsEnabled(cItem) &&",
+            "      cItem.showNotification &&\n      !NovaTopics.isMutedItem(cInfo, cItem) &&\n      cInfo.ntfsEnabled(cItem) &&")
 
     welcome = common / "views/chat/group/WelcomeMessageView.kt"
     replace(welcome,
@@ -242,7 +272,42 @@ def main() -> None:
             "if (groupInfo.groupProfile.description != null || (groupInfo.isOwner && groupInfo.businessChat?.chatType == null)) {\n          AddOrEditWelcomeMessage(groupInfo.groupProfile.description, addOrEditWelcomeMessage)",
             "if (NovaTopics.visibleDescription(groupInfo.groupProfile.description) != null || (groupInfo.isOwner && groupInfo.businessChat?.chatType == null)) {\n          AddOrEditWelcomeMessage(NovaTopics.visibleDescription(groupInfo.groupProfile.description), addOrEditWelcomeMessage)")
 
-    # 6. Final check: no SimpleX/Flux servers left in what the app uses.
+    # 6. Support contact instead of SimpleX developers, Nova Chat name in app texts.
+    support = env("NOVA_SUPPORT_LINK", required=False)
+    settings_kt = common / "views/usersettings/SettingsView.kt"
+    res_dir = common.parents[3] / "moko-resources"
+    if support:
+        if not re.match(r"^(simplex:/|https://)[^\s\"\\]+$", support):
+            fail("NOVA_SUPPORT_LINK: wklej adres kontaktowy z Nova Chat (zaczyna się od simplex:/ albo https://)")
+        replace_re(settings_kt, r'val simplexTeamUri =\n  "[^"]*"', 'val simplexTeamUri =\n  "' + support + '"')
+        replace_re(settings_kt, r'val simplexNewsUri =\n  "[^"]*"', 'val simplexNewsUri =\n  "' + support + '"')
+    else:
+        print("::warning::NOVA_SUPPORT_LINK nie ustawiony – „Wyślij pytania i pomysły” prowadzi do twórców SimpleX")
+    for strings in sorted(res_dir.glob("*/strings.xml")):
+        t = strings.read_text(encoding="utf-8")
+        t = t.replace("SimpleX Chat", app_name).replace("SimpleX", app_name)
+        if support:
+            lang = strings.parent.name
+            pl = lang == "pl"
+            t = re.sub(r'(<string name="chat_with_the_founder">)[^<]*(</string>)',
+                       lambda m: m.group(1) + ("Napisz do supportu" if pl else "Contact support") + m.group(2), t)
+            t = re.sub(r'(<string name="you_can_connect_to_simplex_chat_founder">).*?(</string>)',
+                       lambda m: m.group(1) + ('<![CDATA[Możesz <font color="#0088ff">napisać do supportu ' + app_name + '</font>.]]>' if pl
+                                               else '<![CDATA[You can <font color="#0088ff">contact ' + app_name + ' support</font>.]]>') + m.group(2), t)
+        strings.write_text(t, encoding="utf-8")
+
+    # 7. Nova Chat launcher icon (adaptive vector icon) for all icon variants.
+    res = root / "apps/multiplatform/android/src/main/res"
+    for name in ("nova_icon_background.xml", "nova_icon_foreground.xml"):
+        (res / "drawable" / name).write_text(nova_file(name).read_text(encoding="utf-8"), encoding="utf-8")
+    adaptive = nova_file("nova_icon.xml").read_text(encoding="utf-8")
+    icons = sorted((res / "mipmap-anydpi-v26").glob("*.xml"))
+    if not icons:
+        fail("Nie znaleziono ikon w mipmap-anydpi-v26")
+    for f in icons:
+        f.write_text(adaptive, encoding="utf-8")
+
+    # 8. Final check: no SimpleX/Flux servers left in what the app uses.
     preset_section = chat.read_text(encoding="utf-8").split("presetServers =", 1)[1].split("shortLinkPresetServers", 1)[0]
     for bad in ("simplexChatSMPServers", "fluxSMPServers", "fluxXFTPServers", "defaultXFTPServers", "simplexChatRelays"):
         if bad in preset_section:
@@ -261,7 +326,7 @@ def main() -> None:
 def nova_file(name: str) -> Path:
     """Plik Kotlin Nova – w nova/android/ albo bezpośrednio w nova/."""
     here = Path(__file__).resolve().parent
-    for p in (here / "android" / name, here / name):
+    for p in (here / "android" / name, here / "icon" / name, here / name):
         if p.is_file():
             return p
     fail(f"Brak pliku {name} w folderze nova/ ani nova/android/")
