@@ -193,7 +193,15 @@ jobs:
             -Pandroid.injected.signing.store.password="$KS_PASS" \
             -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
             -Pandroid.injected.signing.key.password="$KEY_PASS" \
-            :android:assembleFossRelease
+            :android:assembleFossRelease 2>&1 | tee "$RUNNER_TEMP/gradle.log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" != "0" ]; then
+            # błędy kompilacji na górze strony wyniku (Annotations), bez szukania w logu
+            grep -E '^e: |error:|What went wrong' -A2 "$RUNNER_TEMP/gradle.log" | head -n 60 > "$RUNNER_TEMP/errors.txt" || true
+            while IFS= read -r line; do [ -n "$line" ] && echo "::error::${line//file:\/\/\/home\/runner\/work\//}"; done < <(grep -E '^e: ' "$RUNNER_TEMP/gradle.log" | head -n 30)
+            echo "===== BŁĘDY ====="; cat "$RUNNER_TEMP/errors.txt"
+            exit "$status"
+          fi
           ver=$(grep '^android.version_name=' gradle.properties | cut -d= -f2)
           echo "Znalezione APK:"; find android/build -name '*.apk' -print
           mkdir -p "$RUNNER_TEMP/out"
