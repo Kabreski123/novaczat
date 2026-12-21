@@ -41,7 +41,12 @@ jobs:
           ids() { gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?per_page=100&name=$1" \
                     --jq '.artifacts[] | select(.expired==false) | .workflow_run.id' | sort -u; }
           a=$(ids nova-core-arm64-v8a); b=$(ids nova-core-armeabi-v7a)
-          id=$(comm -12 <(echo "$a") <(echo "$b") | sort -n | tail -n 1)
+          # od najnowszego: bierzemy tylko uruchomienie, które nadal istnieje (usunięte uruchomienie = brak plików)
+          id=""
+          for cand in $(comm -12 <(echo "$a") <(echo "$b") | sort -rn); do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$cand" --silent 2>/dev/null; then id=$cand; break; fi
+            echo "Uruchomienie $cand zostało usunięte – pomijam"
+          done
           if [ -n "$id" ]; then echo "Gotowe rdzenie z uruchomienia $id – pomijam budowanie (~1h)"; else echo "Brak gotowych rdzeni – buduję od nowa"; fi
           echo "run_id=$id" >> "$GITHUB_OUTPUT"
 
