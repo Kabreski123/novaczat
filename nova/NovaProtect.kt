@@ -31,7 +31,20 @@ object NovaProtect {
   private const val WATERMARK_TAG = "nova_watermark"
 
   /** Blokuje zrzuty i nagrywanie ekranu oraz nakłada znak wodny. Wywołać po setContent. */
+  /** Po każdej nowej instalacji pokazuje raz wersję, żeby było widać, że wgrała się nowa. */
+  private fun showVersionOnce(activity: Activity) {
+    try {
+      val info = activity.packageManager.getPackageInfo(activity.packageName, 0)
+      val name = info.versionName ?: "?"
+      val prefs = activity.getSharedPreferences("nova", Context.MODE_PRIVATE)
+      if (prefs.getString("shown_version", null) == name) return
+      prefs.edit().putString("shown_version", name).apply()
+      android.widget.Toast.makeText(activity, "Nova Chat – wersja $name", android.widget.Toast.LENGTH_LONG).show()
+    } catch (_: Exception) { }
+  }
+
   fun apply(activity: Activity) {
+    if (activity is MainActivity) showVersionOnce(activity)
     NovaUpdate.check(activity)
     NovaTranscriber.install(activity)
     if (activity is MainActivity) {
