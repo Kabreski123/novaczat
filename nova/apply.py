@@ -243,6 +243,15 @@ def main() -> None:
             "      .setSilent(if (actions.isEmpty()) recentNotification else false)\n"
             "      .setNumber(ChatModel.chatsContext.chats.value.sumOf { it.chatStats.unreadCount }.coerceAtLeast(1))\n")
 
+    # Lista czatów: nazwa tematu przed podglądem ostatniej wiadomości grupy (jak w Telegramie).
+    preview_kt = common / "views/chatlist/ChatPreviewView.kt"
+    replace(preview_kt,
+            "              append(itemPrefixText(ci))\n            }\n          }\n\n        else -> null\n      }\n",
+            "              append(itemPrefixText(ci))\n            }\n          }\n\n"
+            "        else -> NovaTopics.labelFor(chat.chatInfo, ci)?.let { label ->\n"
+            "          buildAnnotatedString { withStyle(SpanStyle(color = MaterialTheme.colors.primary)) { append(\"$label: \") } }\n"
+            "        }\n      }\n")
+
     api_kt = common / "model/SimpleXAPI.kt"
     replace(api_kt,
             "val cmd = CC.ApiSendMessages(type, id, scope, sendAsGroup, live, ttl, sign, composedMessages)",

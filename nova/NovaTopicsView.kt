@@ -26,6 +26,7 @@ import chat.simplex.common.views.helpers.*
 import chat.simplex.common.platform.ColumnWithScrollBar
 import chat.simplex.common.platform.settings
 import chat.simplex.common.platform.showToast
+import chat.simplex.common.views.chatlist.openGroupChat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -242,10 +243,46 @@ private fun NovaTopicRow(
 fun NovaTopicListView(rhId: Long?, g: GroupInfo, close: () -> Unit) {
   val cfg = NovaTopics.config(g) ?: run { close(); return }
   LaunchedEffect(g.groupId) { NovaTopics.loadStats(rhId, g) }
+  // pozostałe grupy do szybkiego przełączania (pasek po lewej, jak w Telegramie)
+  val groups = ChatModel.chatsContext.chats.value.filter { it.chatInfo is ChatInfo.Group && it.remoteHostId == rhId }
   ColumnWithScrollBar {
     AppBarTitle(g.displayName)
     Text("Tematy: ${cfg.topics.size}", fontSize = 14.sp, color = MaterialTheme.colors.secondary,
       modifier = Modifier.padding(start = 16.dp, bottom = 6.dp))
+   Row(Modifier.fillMaxWidth()) {
+    if (groups.size > 1) {
+      Column(
+        Modifier.width(72.dp).clip(RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp))
+          .background(MaterialTheme.colors.onBackground.copy(alpha = 0.05f)).padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+      ) {
+        groups.forEach { c ->
+          val gi = (c.chatInfo as ChatInfo.Group).groupInfo
+          val current = gi.groupId == g.groupId
+          val unread = c.chatStats.unreadCount
+          Box(Modifier.padding(vertical = 6.dp)) {
+            Box(
+              Modifier.size(54.dp).clip(RoundedCornerShape(27.dp))
+                .then(if (current) Modifier.background(MaterialTheme.colors.primary.copy(alpha = 0.35f)) else Modifier)
+                .clickable {
+                  if (!current) {
+                    close()
+                    withBGApi { openGroupChat(rhId, gi.groupId) }
+                  }
+                },
+              contentAlignment = Alignment.Center
+            ) { ChatInfoImage(c.chatInfo, size = 48.dp) }
+            if (unread > 0) {
+              Box(
+                Modifier.align(Alignment.BottomEnd).clip(RoundedCornerShape(10.dp))
+                  .background(MaterialTheme.colors.secondary).padding(horizontal = 5.dp, vertical = 1.dp)
+              ) { Text(if (unread > 999) "999+" else unread.toString(), fontSize = 11.sp, color = MaterialTheme.colors.background) }
+            }
+          }
+        }
+      }
+    }
+   Column(Modifier.weight(1f)) {
     NovaTopicRow("💬", "", "Wszystkie wiadomości", false, false, NovaTopics.lastItem(null), NovaTopics.unreadAll(g),
       cfg.groupPinned.isNotBlank()) {
       NovaTopics.selected.remove(g.groupId); close()
@@ -275,6 +312,8 @@ fun NovaTopicListView(rhId: Long?, g: GroupInfo, close: () -> Unit) {
       "Liczniki i podgląd z wiadomości zapisanych na tym telefonie (do 500 ostatnich w temacie).",
       fontSize = 12.sp, color = MaterialTheme.colors.secondary, modifier = Modifier.padding(16.dp)
     )
+   }
+   }
   }
 }
 
